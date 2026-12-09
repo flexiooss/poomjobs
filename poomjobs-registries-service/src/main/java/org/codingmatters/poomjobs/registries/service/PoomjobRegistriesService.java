@@ -18,13 +18,16 @@ import org.codingmatters.poomjobs.service.PoomjobsJobRegistryAPI;
 import org.codingmatters.poomjobs.service.PoomjobsRunnerRegistryAPI;
 import org.codingmatters.poomjobs.service.api.PoomjobsJobRegistryAPIProcessor;
 import org.codingmatters.poomjobs.service.api.PoomjobsRunnerRegistryAPIProcessor;
+import org.codingmatters.poomjobs.service.cleaners.RunnerRegistryMaintenance;
 import org.codingmatters.rest.api.Processor;
 import org.codingmatters.rest.api.client.okhttp.OkHttpClientWrapper;
 import org.codingmatters.rest.api.processors.MatchingPathProcessor;
 import org.codingmatters.rest.undertow.CdmHttpUndertowHandler;
 
+import java.time.temporal.ChronoUnit;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
@@ -33,6 +36,10 @@ public class PoomjobRegistriesService {
     static private final CategorizedLogger log = CategorizedLogger.getLogger(PoomjobRegistriesService.class);
 
     static public final String CLIENT_POOL_SIZE = "CLIENT_POOL_SIZE";
+    /** marge d'expiration des runners, en multiple de leur ttl (défaut 3) */
+    static public final String RUNNER_EXPIRATION_MARGIN = "RUNNER_EXPIRATION_MARGIN";
+    /** durée de conservation des runners DISCONNECTED, en jours (défaut 7) */
+    static public final String RUNNER_DISCONNECTED_KEPT_DAYS = "RUNNER_DISCONNECTED_KEPT_DAYS";
 
     public static void main(String[] args) {
         String host = Env.mandatory(Env.SERVICE_HOST).asString();
@@ -75,12 +82,21 @@ public class PoomjobRegistriesService {
     private final Repository<RunnerValue, RunnerQuery> runnerRepository = RunnerRepository.createInMemory();
     private final PoomjobsRunnerRegistryAPI runnerRegistryAPI;
 
+    private final RunnerRegistryMaintenance runnerRegistryMaintenance;
+    private ScheduledExecutorService maintenanceScheduler;
+
     public PoomjobRegistriesService(String host, int port, ExecutorService clientPool, ExecutorService listenerPool, Function<String, Boolean> accountValidator) {
         this.host = host;
         this.port = port;
         this.clientPool = clientPool;
 
         this.runnerRegistryAPI = new PoomjobsRunnerRegistryAPI(this.runnerRepository, new JsonFactory());
+        this.runnerRegistryMaintenance = new RunnerRegistryMaintenance(
+                this.runnerRepository,
+                Env.optional(RUNNER_EXPIRATION_MARGIN).orElse(new Env.Var("3")).asLong(),
+                Env.optional(RUNNER_DISCONNECTED_KEPT_DAYS).orElse(new Env.Var("7")).asLong(),
+                ChronoUnit.DAYS
+        );
         this.runnerRegistryClient = new PoomjobsRunnerRegistryAPIHandlersClient(
                 this.runnerRegistryAPI.handlers(),
                 this.clientPool
@@ -116,9 +132,16 @@ public class PoomjobRegistriesService {
                 .setHandler(new CdmHttpUndertowHandler(processor))
                 .build();
         this.server.start();
+
+        this.maintenanceScheduler = Executors.newSingleThreadScheduledExecutor(runnable -> new Thread(runnable, "runner-registry-maintenance"));
+        this.runnerRegistryMaintenance.start(this.maintenanceScheduler);
     }
 
     public void stop() {
+        this.runnerRegistryMaintenance.stop();
+        if (this.maintenanceScheduler != null) {
+            this.maintenanceScheduler.shutdownNow();
+        }
         this.server.stop();
 
         try {
