@@ -79,6 +79,17 @@ public abstract class TaskJobProcessor<Param, Result> implements JobProcessor {
 
     @Override
     public void terminateFailedJob(Job job) throws FailedJobTerminationException {
+        // Un nettoyage qui rate ne doit pas empêcher la task d'être marquée en échec : sans quoi
+        // elle resterait en cours pour toujours aux yeux de celui qui l'a lancée. D'où Exception,
+        // et non la seule JobProcessingException : le nettoyage est du code métier, il peut lever
+        // n'importe quoi.
+        try {
+            TaskProcessor<Param, Result> processor = this.taskProcessor();
+            processor.terminateFailedJob(job);
+        } catch (Exception e) {
+            log.error("Could not terminate task from processor", e);
+        }
+
         try {
             TaskApiClient taskClient = this.taskClientProvider.apply(this.job.arguments().get(1));
             Task task = this.task(taskClient, job);

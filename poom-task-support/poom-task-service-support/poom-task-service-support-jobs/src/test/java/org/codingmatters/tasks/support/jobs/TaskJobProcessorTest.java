@@ -23,8 +23,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.hamcrest.MatcherAssert.assertThat;
-import static org.junit.Assert.assertThrows;
 import static org.hamcrest.Matchers.*;
+import static org.junit.Assert.assertThrows;
 
 public class TaskJobProcessorTest {
 
@@ -63,7 +63,17 @@ public class TaskJobProcessorTest {
                 .build(), url -> this.taskClient, Person.class, Book.class) {
             @Override
             protected TaskProcessor<Person, Book> taskProcessor() throws JobProcessingException {
-                return (id, person, taskNotifier, args) -> Book.builder().author(person).build();
+                return new TaskProcessor<Person, Book>() {
+                    @Override
+                    public Book process(String taskId, Person person, TaskNotifier taskNotifier, String... arguments) throws TaskFailure {
+                        return Book.builder().author(person).build();
+                    }
+
+                    @Override
+                    public void terminateFailedJob(Job job) {
+
+                    }
+                };
             }
         };
 
@@ -86,10 +96,16 @@ public class TaskJobProcessorTest {
                 .build(), url -> this.taskClient, Person.class, Book.class) {
             @Override
             protected TaskProcessor<Person, Book> taskProcessor() throws JobProcessingException {
-                return (id, person, taskNotifier, args) -> {
-                    taskNotifier.info("that's an info");
-                    taskNotifier.error("that's an error");
-                    return Book.builder().author(person).build();
+                return new TaskProcessor<Person, Book>() {
+                    @Override
+                    public Book process(String taskId, Person person, TaskNotifier taskNotifier, String... arguments) throws TaskFailure {
+                        taskNotifier.info("that's an info");
+                        taskNotifier.error("that's an error");
+                        return Book.builder().author(person).build();
+                    }
+
+                    @Override
+                    public void terminateFailedJob(Job job) {}
                 };
             }
         }.process();
@@ -107,7 +123,17 @@ public class TaskJobProcessorTest {
                 .build(), url -> this.taskClient, Person.class, Book.class) {
             @Override
             protected TaskProcessor<Person, Book> taskProcessor() throws JobProcessingException {
-                return (id, person, taskNotifier, args) -> {throw new TaskProcessor.TaskFailure("task fails");} ;
+                return new TaskProcessor<Person, Book>() {
+                    @Override
+                    public Book process(String taskId, Person person, TaskNotifier taskNotifier, String... arguments) throws TaskFailure {
+                        throw new TaskProcessor.TaskFailure("task fails");
+                    }
+
+                    @Override
+                    public void terminateFailedJob(Job job) {
+
+                    }
+                };
             }
         };
 
@@ -149,7 +175,17 @@ public class TaskJobProcessorTest {
                 .build(), url -> this.taskClient, Person.class, Book.class) {
             @Override
             protected TaskProcessor<Person, Book> taskProcessor() throws JobProcessingException {
-                return (id, person, taskNotifier, args) -> Book.builder().author(person).build();
+                return new TaskProcessor<Person, Book>() {
+                    @Override
+                    public Book process(String taskId, Person person, TaskNotifier taskNotifier, String... arguments) throws TaskFailure {
+                        return Book.builder().author(person).build();
+                    }
+
+                    @Override
+                    public void terminateFailedJob(Job job) {
+
+                    }
+                };
             }
         };
 
@@ -173,9 +209,17 @@ public class TaskJobProcessorTest {
                 .build(), url -> this.taskClient, Person.class, Book.class) {
             @Override
             protected TaskProcessor<Person, Book> taskProcessor() throws JobProcessingException {
-                return (id, person, taskNotifier, args) -> {
-                    taskArguments.set(args);
-                    return Book.builder().author(person).build();
+                return new TaskProcessor<Person, Book>() {
+                    @Override
+                    public Book process(String taskId, Person person, TaskNotifier taskNotifier, String... arguments) throws TaskFailure {
+                        taskArguments.set(arguments);
+                        return Book.builder().author(person).build();
+                    }
+
+                    @Override
+                    public void terminateFailedJob(Job job) {
+
+                    }
                 };
             }
         };
@@ -183,5 +227,94 @@ public class TaskJobProcessorTest {
         processor.process();
 
         assertThat(taskArguments.get(), arrayContaining("arg1", "arg2", "arg3"));
+    }
+
+    /**
+     * L'abandon d'un job doit laisser le terrain propre. Le processeur est prévenu — c'est lui
+     * qui sait ce que son travail a laissé derrière — puis la task est marquée en échec.
+     */
+    @Test
+    public void whenJobIsTerminated__thenProcessorCleansUp_andTaskIsMarkedFailed() throws Exception {
+        AtomicReference<Job> cleanedUp = new AtomicReference<>();
+        Job aborted = Job.builder().id("job-id").arguments("task-id", "task-url").build();
+        TaskJobProcessor<Person, Book> processor = new TaskJobProcessor<>(
+                aborted, url -> this.taskClient, Person.class, Book.class) {
+            @Override
+            protected TaskProcessor<Person, Book> taskProcessor() {
+                return new TaskProcessor<Person, Book>() {
+                    @Override
+                    public Book process(String taskId, Person person, TaskNotifier taskNotifier, String... arguments) {
+                        throw new AssertionError("the job was aborted : it must not be processed");
+                    }
+
+                    @Override
+                    public void terminateFailedJob(Job job) {
+                        cleanedUp.set(job);
+                    }
+                };
+            }
+        };
+
+        processor.terminateFailedJob(aborted);
+
+        assertThat(cleanedUp.get(), is(aborted));
+        assertThat(this.retrievedTask.get(), is("task-id"));
+        assertThat(this.statusChanges, contains(
+                TaskStatusChange.builder().run(TaskStatusChange.Run.DONE).exit(TaskStatusChange.Exit.FAILURE).build()
+        ));
+    }
+
+    /**
+     * Un nettoyage qui rate ne doit pas empêcher la task d'être marquée en échec : sinon elle
+     * resterait en cours pour toujours aux yeux de celui qui l'a lancée.
+     */
+    @Test
+    public void whenCleanUpBlowsUp__thenTaskIsStillMarkedFailed() throws Exception {
+        Job aborted = Job.builder().id("job-id").arguments("task-id", "task-url").build();
+        TaskJobProcessor<Person, Book> processor = new TaskJobProcessor<>(
+                aborted, url -> this.taskClient, Person.class, Book.class) {
+            @Override
+            protected TaskProcessor<Person, Book> taskProcessor() {
+                return new TaskProcessor<Person, Book>() {
+                    @Override
+                    public Book process(String taskId, Person person, TaskNotifier taskNotifier, String... arguments) {
+                        throw new AssertionError("the job was aborted : it must not be processed");
+                    }
+
+                    @Override
+                    public void terminateFailedJob(Job job) {
+                        throw new RuntimeException("cleanup blew up");
+                    }
+                };
+            }
+        };
+
+        processor.terminateFailedJob(aborted);
+
+        assertThat(this.statusChanges, contains(
+                TaskStatusChange.builder().run(TaskStatusChange.Run.DONE).exit(TaskStatusChange.Exit.FAILURE).build()
+        ));
+    }
+
+    /**
+     * Le processeur ne se construit même pas — il n'y a alors rien à nettoyer, mais la task doit
+     * tout de même apprendre qu'elle est morte.
+     */
+    @Test
+    public void whenProcessorCannotBeBuilt__thenTaskIsStillMarkedFailed() throws Exception {
+        Job aborted = Job.builder().id("job-id").arguments("task-id", "task-url").build();
+        TaskJobProcessor<Person, Book> processor = new TaskJobProcessor<>(
+                aborted, url -> this.taskClient, Person.class, Book.class) {
+            @Override
+            protected TaskProcessor<Person, Book> taskProcessor() throws JobProcessingException {
+                throw new JobProcessingException("failed creating task process");
+            }
+        };
+
+        processor.terminateFailedJob(aborted);
+
+        assertThat(this.statusChanges, contains(
+                TaskStatusChange.builder().run(TaskStatusChange.Run.DONE).exit(TaskStatusChange.Exit.FAILURE).build()
+        ));
     }
 }

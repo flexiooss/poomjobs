@@ -12,6 +12,11 @@ public interface JobProcessor {
 
     Job process() throws JobProcessingException;
 
+    /**
+     * Should cleanup all necessary things created during the job, et allow to send a callback in case of unterminated job.
+     * @param job Job already reached max retry, or failed while being declared as non-idempotent.
+     * @throws FailedJobTerminationException
+     */
     void terminateFailedJob(Job job) throws FailedJobTerminationException;
 
     /**
