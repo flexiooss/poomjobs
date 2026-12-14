@@ -70,7 +70,7 @@ public class TaskJobProcessorTest {
                     }
 
                     @Override
-                    public void terminateFailedJob(Job job) {
+                    public void terminateFailedJob(Job job, Person param, TaskNotifier notifier) {
 
                     }
                 };
@@ -105,7 +105,7 @@ public class TaskJobProcessorTest {
                     }
 
                     @Override
-                    public void terminateFailedJob(Job job) {}
+                    public void terminateFailedJob(Job job, Person param, TaskNotifier notifier) {}
                 };
             }
         }.process();
@@ -130,7 +130,7 @@ public class TaskJobProcessorTest {
                     }
 
                     @Override
-                    public void terminateFailedJob(Job job) {
+                    public void terminateFailedJob(Job job, Person param, TaskNotifier notifier) {
 
                     }
                 };
@@ -182,7 +182,7 @@ public class TaskJobProcessorTest {
                     }
 
                     @Override
-                    public void terminateFailedJob(Job job) {
+                    public void terminateFailedJob(Job job, Person param, TaskNotifier notifier) {
 
                     }
                 };
@@ -217,7 +217,7 @@ public class TaskJobProcessorTest {
                     }
 
                     @Override
-                    public void terminateFailedJob(Job job) {
+                    public void terminateFailedJob(Job job, Person param, TaskNotifier notifier) {
 
                     }
                 };
@@ -236,6 +236,7 @@ public class TaskJobProcessorTest {
     @Test
     public void whenJobIsTerminated__thenProcessorCleansUp_andTaskIsMarkedFailed() throws Exception {
         AtomicReference<Job> cleanedUp = new AtomicReference<>();
+        AtomicReference<Person> cleanedUpParam = new AtomicReference<>();
         Job aborted = Job.builder().id("job-id").arguments("task-id", "task-url").build();
         TaskJobProcessor<Person, Book> processor = new TaskJobProcessor<>(
                 aborted, url -> this.taskClient, Person.class, Book.class) {
@@ -248,8 +249,10 @@ public class TaskJobProcessorTest {
                     }
 
                     @Override
-                    public void terminateFailedJob(Job job) {
+                    public void terminateFailedJob(Job job, Person param, TaskNotifier notifier) {
                         cleanedUp.set(job);
+                        cleanedUpParam.set(param);
+                        notifier.info("cleaned up after %s", param.name());
                     }
                 };
             }
@@ -258,7 +261,11 @@ public class TaskJobProcessorTest {
         processor.terminateFailedJob(aborted);
 
         assertThat(cleanedUp.get(), is(aborted));
+        assertThat(cleanedUpParam.get(), is(Person.builder().name("author name").build()));
         assertThat(this.retrievedTask.get(), is("task-id"));
+        assertThat(this.logs, contains(
+                TaskLogCreation.builder().level(TaskLogCreation.Level.INFO).log("cleaned up after author name").build()
+        ));
         assertThat(this.statusChanges, contains(
                 TaskStatusChange.builder().run(TaskStatusChange.Run.DONE).exit(TaskStatusChange.Exit.FAILURE).build()
         ));
@@ -282,7 +289,7 @@ public class TaskJobProcessorTest {
                     }
 
                     @Override
-                    public void terminateFailedJob(Job job) {
+                    public void terminateFailedJob(Job job, Person param, TaskNotifier notifier) {
                         throw new RuntimeException("cleanup blew up");
                     }
                 };

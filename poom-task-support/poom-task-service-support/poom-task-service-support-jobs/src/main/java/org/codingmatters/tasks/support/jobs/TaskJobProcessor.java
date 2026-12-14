@@ -79,25 +79,26 @@ public abstract class TaskJobProcessor<Param, Result> implements JobProcessor {
 
     @Override
     public void terminateFailedJob(Job job) throws FailedJobTerminationException {
-        // Un nettoyage qui rate ne doit pas empêcher la task d'être marquée en échec : sans quoi
-        // elle resterait en cours pour toujours aux yeux de celui qui l'a lancée. D'où Exception,
-        // et non la seule JobProcessingException : le nettoyage est du code métier, il peut lever
-        // n'importe quoi.
+        Task task;
+        TaskApiClient taskClient;
         try {
+            taskClient = this.taskClientProvider.apply(this.job.arguments().get(1));
+            task = this.task(taskClient, job);
+        } catch (JobProcessingException e) {
+            throw new FailedJobTerminationException("Error terminating failed task [" + job.id() + "]", e);
+        }
+        ExtendedTaskNotifier notifier = new ClientTaskNotifier(taskClient, task);
+
+        try {
+            Param param;
+            param = this.paramCaster.cast(task.params());
             TaskProcessor<Param, Result> processor = this.taskProcessor();
-            processor.terminateFailedJob(job);
+            processor.terminateFailedJob(job, param, notifier);
         } catch (Exception e) {
             log.error("Could not terminate task from processor", e);
         }
 
-        try {
-            TaskApiClient taskClient = this.taskClientProvider.apply(this.job.arguments().get(1));
-            Task task = this.task(taskClient, job);
-            ExtendedTaskNotifier notifier = new ClientTaskNotifier(taskClient, task);
-            notifier.failure();
-        } catch (JobProcessingException e) {
-            throw new FailedJobTerminationException("Error terminating failed task [" + job.id() + "]", e);
-        }
+        notifier.failure();
     }
 
     private Task task(TaskApiClient taskClient, Job job) throws JobProcessingException {
